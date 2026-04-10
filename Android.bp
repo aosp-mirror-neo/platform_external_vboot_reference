@@ -424,6 +424,9 @@ cc_binary {
             cflags: ["-DHAVE_LIBZIPARCHIVE"],
             static_libs: ["libziparchive_wrapper"],
         },
+        musl: {
+            static_libs: ["libfts"],
+        },
     },
 
     static_libs: ["libvboot_util"],
