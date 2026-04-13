@@ -366,6 +366,7 @@ filegroup {
         "futility/cmd_vbutil_keyblock.c",
         "futility/file_type_bios.c",
         "futility/file_type.c",
+        "futility/file_type_ro_chksum.c",
         "futility/file_type_rwsig.c",
         "futility/file_type_usbpd1.c",
         "futility/flash_helpers.c",
@@ -435,6 +436,15 @@ cc_binary {
     vendor: true,
 
     srcs: ["utility/crossystem.c"],
+    static_libs: ["libvboot_util"],
+}
+
+cc_binary {
+    name: "tpmc",
+    defaults: ["vboot_defaults"],
+    vendor: true,
+
+    srcs: ["utility/tpmc.c"],
     static_libs: ["libvboot_util"],
 }
 

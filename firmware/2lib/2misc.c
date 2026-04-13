@@ -608,6 +608,16 @@ void vb2_fill_dev_boot_flags(struct vb2_context *ctx)
 	    (gbb->flags & VB2_GBB_FLAG_FORCE_DEV_BOOT_ALTFW) ||
 	    vb2_secdata_fwmp_get_flag(ctx, VB2_SECDATA_FWMP_DEV_ENABLE_ALTFW))
 		ctx->flags |= VB2_CONTEXT_DEV_BOOT_ALTFW_ALLOWED;
+
+	/*
+	 * Allow fastboot in:
+	 *  - Developer mode including forced by GBB flag
+	 *  - Any mode with Fastboot GBB flag enabled
+	 */
+	if ((ctx->boot_mode == VB2_BOOT_MODE_DEVELOPER &&
+	     (ctx->flags & VB2_CONTEXT_DEV_BOOT_ALLOWED)) ||
+	    (vb2api_gbb_get_flags(ctx) & VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT))
+		ctx->flags |= VB2_CONTEXT_FASTBOOT_ALLOWED;
 }
 
 int vb2api_use_short_dev_screen_delay(struct vb2_context *ctx)
@@ -668,19 +678,9 @@ char *vb2api_get_debug_info(struct vb2_context *ctx)
 		gbb = vb2_get_gbb(ctx);
 	}
 
-	/* Add hardware ID */
-	if (gbb) {
-		char hwid[VB2_GBB_HWID_MAX_SIZE];
-		uint32_t size = sizeof(hwid);
-		rv = vb2api_gbb_read_hwid(ctx, hwid, &size);
-		if (rv)
-			strcpy(hwid, "{INVALID}");
-		DEBUG_INFO_APPEND("HWID: %s", hwid);
-	}
-
 	/* Add recovery reason and subcode */
 	i = vb2_nv_get(ctx, VB2_NV_RECOVERY_SUBCODE);
-	DEBUG_INFO_APPEND("\nrecovery_reason: %#.2x / %#.2x  %s",
+	DEBUG_INFO_APPEND("recovery_reason: %#.2x / %#.2x  %s",
 			  sd->recovery_reason, i,
 			  vb2_get_recovery_reason_string(sd->recovery_reason));
 

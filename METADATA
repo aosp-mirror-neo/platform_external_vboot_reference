@@ -9,13 +9,13 @@ third_party {
   license_note: "would be NOTICE save for scripts/image_signing/lib/shflags/shflags"
   last_upgrade_date {
     year: 2026
-    month: 3
-    day: 3
+    month: 4
+    day: 13
   }
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/vboot_reference"
-    version: "42f5313871c66a1ea33c0f6bacd0a458d645a918"
+    version: "83bcd11e28c8fab0f194d62c5e1f6ff84473dc1e"
     primary_source: true
   }
 }
