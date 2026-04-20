@@ -10,12 +10,12 @@ third_party {
   last_upgrade_date {
     year: 2026
     month: 4
-    day: 13
+    day: 20
   }
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/vboot_reference"
-    version: "83bcd11e28c8fab0f194d62c5e1f6ff84473dc1e"
+    version: "a5668dcb0b505d903d4d19d24690cf892d542205"
     primary_source: true
   }
 }
