@@ -414,8 +414,8 @@ genrule {
     out: ["futility_cmds.c"],
 }
 
-cc_binary {
-    name: "futility",
+cc_defaults {
+    name: "futility_defaults",
     defaults: ["vboot_defaults"],
     host_supported: true,
     vendor: true,
@@ -437,6 +437,33 @@ cc_binary {
     },
 
     static_libs: ["libvboot_util"],
+}
+
+// TODO(b/502154057): Remove after migration to fwtool is complete.
+cc_binary {
+    name: "futility-origin",
+    defaults: ["futility_defaults"],
+}
+
+// soong_config_module_type is used because per-target "enabled" and "stem" are
+// non-configurable properties that do not yet support the select() statement.
+soong_config_module_type {
+    name: "futility_cc_binary",
+    module_type: "cc_binary",
+    config_namespace: "desktop_futility_wrapper",
+    bool_variables: ["enabled"],
+    properties: ["enabled"],
+}
+
+futility_cc_binary {
+    name: "futility",
+    defaults: ["futility_defaults"],
+    // This provides the "futility" name when the wrapper is DISABLED.
+    soong_config_variables: {
+        enabled: {
+            enabled: false,
+        },
+    },
 }
 
 cc_binary {
