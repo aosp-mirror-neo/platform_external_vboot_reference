@@ -601,6 +601,44 @@ exit:
 	return res;
 }
 
+static int check_compatible_fmap(struct updater_config *cfg)
+{
+	int i;
+	const struct firmware_image *image_from = &cfg->image_current;
+	const struct firmware_image *image_to = &cfg->image;
+	static const char * const rw_sections[] = {
+		FMAP_RW_SECTION_A,
+		FMAP_RW_SECTION_B,
+		FMAP_RW_VBLOCK_A,
+		FMAP_RW_VBLOCK_B,
+		FMAP_RW_FW_MAIN_A,
+		FMAP_RW_FW_MAIN_B,
+		FMAP_RW_FWID_A,
+		FMAP_RW_FWID_B,
+		FMAP_RW_LEGACY,
+		FMAP_RW_SHARED,
+	};
+	for (i = 0; i < ARRAY_SIZE(rw_sections); i++) {
+		struct firmware_section section_from;
+		struct firmware_section section_to;
+		const char *name = rw_sections[i];
+		/* Skip non-existing sections. */
+		if (find_firmware_section(&section_from, image_from, name) ||
+		    find_firmware_section(&section_to, image_to, name))
+			continue;
+		if (section_from.offset != section_to.offset ||
+		    section_from.size != section_to.size) {
+			ERROR("Incompatible FMAP section %s: "
+			      "current (offset=%#zx, size=%#zx), "
+			      "target (offset=%#zx, size=%#zx).\n",
+			      name, section_from.offset, section_from.size,
+			      section_to.offset, section_to.size);
+			return -1;
+		}
+	}
+	return 0;
+}
+
 const struct vb2_packed_key *get_rootkey(
 		const struct vb2_gbb_header *gbb)
 {
@@ -914,6 +952,7 @@ static int update_ec_firmware(struct updater_config *cfg)
 		return 0;
 	}
 
+	STATUS("EC UPDATE: Updating EC firmware.\n");
 	/* TODO(quasisec): Uses cros_ec to program the EC. */
 	return write_system_firmware(cfg, ec_image, sections, num_sections);
 }
@@ -936,10 +975,12 @@ const char * const updater_error_messages[] = {
 	[UPDATE_ERR_WRITE_FIRMWARE] = "Failed writing firmware.",
 	[UPDATE_ERR_PLATFORM] = "Your system platform is not compatible.",
 	[UPDATE_ERR_TARGET] = "No valid RW target to update. Abort.",
+	[UPDATE_ERR_FMAP] = "New image's FMAP is incompatible with system image.",
 	[UPDATE_ERR_ROOT_KEY] = "RW signed by incompatible root key "
 			        "(different from RO).",
 	[UPDATE_ERR_TPM_ROLLBACK] = "RW not usable due to TPM anti-rollback.",
 	[UPDATE_ERR_UNLOCK_CSME] = "The CSME was already locked (b/284913015).",
+	[UPDATE_ERR_FWID_CHECK] = "Cannot complete FWID check.",
 	[UPDATE_ERR_UNKNOWN] = "Unknown error.",
 };
 
@@ -983,6 +1024,8 @@ static enum updater_error_codes update_try_rw_firmware(
 		return UPDATE_ERR_NEED_RO_UPDATE;
 
 	INFO("Checking compatibility...\n");
+	if (check_compatible_fmap(cfg))
+		return UPDATE_ERR_FMAP;
 	if (check_compatible_root_key(image_from, image_to))
 		return UPDATE_ERR_ROOT_KEY;
 	if (check_compatible_tpm_keys(cfg, image_to))
@@ -1000,7 +1043,8 @@ static enum updater_error_codes update_try_rw_firmware(
 		      target, image_to->file_name);
 		return UPDATE_ERR_INVALID_IMAGE;
 	}
-	if (!(cfg->force_update || cfg->try_update == TRY_UPDATE_DEFERRED_HOLD))
+	if (!(cfg->force_update || cfg->try_update == TRY_UPDATE_DEFERRED_HOLD
+			|| cfg->check_fwid))
 		has_update = section_needs_update(image_from, image_to, target);
 
 	if (has_update) {
@@ -1072,6 +1116,8 @@ static enum updater_error_codes update_rw_firmware(
 	       FMAP_RW_LEGACY);
 
 	INFO("Checking compatibility...\n");
+	if (check_compatible_fmap(cfg))
+		return UPDATE_ERR_FMAP;
 	if (check_compatible_root_key(image_from, image_to))
 		return UPDATE_ERR_ROOT_KEY;
 	if (check_compatible_tpm_keys(cfg, image_to))
@@ -1187,6 +1233,24 @@ enum updater_error_codes update_firmware(struct updater_config *cfg)
 	       image_to->rw_version_b, image_to->ecrw_version_b);
 	check_firmware_versions(image_to);
 
+	bool wp_enabled = is_ap_write_protection_enabled(cfg);
+
+	/* Check if new firmware version is newer */
+	if (cfg->check_fwid) {
+		enum check_fwid_return_value ret =
+			check_if_update_needed_with_fwid(cfg, wp_enabled);
+		if (ret == FWID_CHECK_ERR) {
+			ERROR("Error processing FWID.\n");
+			return UPDATE_ERR_FWID_CHECK;
+		}
+
+		if (ret == FWID_CHECK_UPDATE_SKIPPED) {
+			INFO("Firmware version up to date.\n");
+			if (!cfg->force_update)
+				return UPDATE_ERR_DONE;
+		}
+	}
+
 	try_apply_quirk(QUIRK_NO_VERIFY, cfg);
 	if (try_apply_quirk(QUIRK_MIN_PLATFORM_VERSION, cfg)) {
 		if (!cfg->force_update) {
@@ -1217,8 +1281,6 @@ enum updater_error_codes update_firmware(struct updater_config *cfg)
 		      "--quirks=no_check_platform\n");
 		return UPDATE_ERR_PLATFORM;
 	}
-
-	bool wp_enabled = is_ap_write_protection_enabled(cfg);
 
 	if (try_apply_quirk(QUIRK_ENLARGE_IMAGE, cfg))
 		return UPDATE_ERR_SYSTEM_IMAGE;
@@ -1390,10 +1452,21 @@ static int updater_setup_archive(
 	struct u_archive *ar = cfg->archive;
 	const struct model_config *model;
 
-	if (cfg->detect_model)
+	model = manifest_find_model(cfg, manifest, arg->model, arg->frid);
+	if (!model && cfg->dut_is_remote && arg->detect_model_only) {
+		/*
+		 * This is a workaround for archives without identity.csv, and
+		 * is supposed to be used on a remote DUT only. On a local DUT,
+		 * manifest_find_model() should always work.
+		 *
+		 * Note that manifest_detect_model_from_frid() may not give
+		 * the most accurate result, if multiple images in the archive
+		 * have the same FRID but with different versions.
+		 */
+		WARN("Unable to detect model for a remote DUT; "
+		     "falling back to FRID matching\n");
 		model = manifest_detect_model_from_frid(cfg, manifest);
-	else
-		model = manifest_find_model(cfg, manifest, arg->model);
+	}
 
 	if (!model)
 		return ++errorcnt;
@@ -1573,9 +1646,6 @@ static void prog_arg_setup(struct updater_config *cfg,
 	cfg->original_programmer = arg->programmer;
 	VB2_DEBUG("AP (host) programmer changed to %s.\n",
 		  arg->programmer);
-
-	if (arg->archive && !arg->model)
-		cfg->detect_model = true;
 }
 
 static int prog_arg_emulation(struct updater_config *cfg,
@@ -1711,16 +1781,13 @@ int updater_setup_config(struct updater_config *cfg,
 	cfg->use_diff_image = arg->fast_update;
 	cfg->do_verify = !arg->fast_update;
 	cfg->factory_update = arg->is_factory;
+	cfg->check_fwid = arg->check_fwid;
 	if (arg->force_update)
 		cfg->force_update = 1;
 
 	/* Check incompatible options and return early. */
 	if (check_arg_compatibility(arg) < 0)
 		return 1;
-
-	if (arg->detect_model_only) {
-		cfg->detect_model = true;
-	}
 
 	/* Setup update mode. */
 	if (arg->try_update)
@@ -1756,6 +1823,8 @@ int updater_setup_config(struct updater_config *cfg,
 		override_dut_property(DUT_PROP_WP_HW, cfg, 0);
 		override_dut_property(DUT_PROP_WP_SW_AP, cfg, 0);
 	}
+	if (arg->override_sku_id)
+		override_dut_property(DUT_PROP_SKU_ID, cfg, arg->sku_id);
 
 	/* Process the manifest. */
 	if (arg->do_manifest) {

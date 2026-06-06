@@ -59,7 +59,7 @@ struct vb2_sha1_context {
 
 struct vb2_sha256_context {
 	uint32_t h[8];
-	uint32_t total_size;
+	uint64_t total_size;
 	uint32_t size;
 	uint8_t block[2 * VB2_SHA256_BLOCK_SIZE];
 };
@@ -70,7 +70,7 @@ struct vb2_sha256_context {
 
 struct vb2_sha512_context {
 	uint64_t h[8];
-	uint32_t total_size;
+	uint64_t total_size;
 	uint32_t size;
 	uint8_t block[2 * VB2_SHA512_BLOCK_SIZE];
 };
@@ -179,15 +179,6 @@ void vb2_sha256_finalize(struct vb2_sha256_context *ctx, uint8_t *digest,
 			 enum vb2_hash_algorithm algo);
 void vb2_sha512_finalize(struct vb2_sha512_context *ctx, uint8_t *digest,
 			 enum vb2_hash_algorithm algo);
-
-/**
- * Hash-extend data
- *
- * @param from	Hash to be extended. It has to be the hash size.
- * @param by	Block to be extended by. It has to be the hash block size.
- * @param to	Destination for extended data
- */
-void vb2_sha256_extend(const uint8_t *from, const uint8_t *by, uint8_t *to);
 
 /**
  * Return the size of the digest for a hash algorithm.

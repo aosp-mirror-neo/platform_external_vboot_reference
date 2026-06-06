@@ -128,15 +128,47 @@ static AvbIOResult get_partition_size(GptData *gpt, const char *name,
 	return AVB_IO_RESULT_OK;
 }
 
-static AvbIOResult reserve_buffers(AvbOps *ops)
+static AvbIOResult reserve_buffer_for_partition(AvbOps *ops, enum GptPartition part, void *buf,
+						uint64_t available, uint64_t *alloced_size)
 {
 	struct vboot_avb_ctx *avbctx = user_data(ops);
 	GptData *gpt = avbctx->gpt;
-	struct vb2_kernel_params *params = avbctx->params;
 	struct avb_preload_buffer *parts = avbctx->preloaded;
 	const char *slot_suffix = avbctx->slot_suffix;
-	uint64_t size, available;
+	uint64_t size = 0;
 	const char *partition_name;
+	AvbIOResult err;
+
+	/* If the partition is not present then skip any preparations */
+	partition_name = GptPartitionNames[part];
+	err = get_partition_size(gpt, partition_name, slot_suffix, &size);
+	if (err) {
+		*alloced_size = 0;
+		return AVB_IO_RESULT_OK;
+	}
+
+	/* Make sure the buffer is big enough */
+	if (size > available) {
+		VB2_DEBUG("Buffer too small for '%s': has %" PRIu64 " requested %" PRIu64 "\n",
+			  partition_name, available, size);
+		return AVB_IO_RESULT_ERROR_INSUFFICIENT_SPACE;
+	}
+
+	parts[part].buffer = buf;
+	parts[part].alloced_size = size;
+	parts[part].loaded_size = 0;
+	VB2_DEBUG("Reserved buffer for '%s' %p[%zx]\n", partition_name,
+		  parts[part].buffer, parts[part].alloced_size);
+	*alloced_size = parts[part].alloced_size;
+
+	return AVB_IO_RESULT_OK;
+}
+
+static AvbIOResult reserve_buffers(AvbOps *ops)
+{
+	struct vboot_avb_ctx *avbctx = user_data(ops);
+	struct vb2_kernel_params *params = avbctx->params;
+	uint64_t size;
 	AvbIOResult err;
 
 	uint8_t *buffer = params->kernel_buffer;
@@ -144,52 +176,24 @@ static AvbIOResult reserve_buffers(AvbOps *ops)
 	enum GptPartition part;
 
 	for (part = GPT_ANDROID_BOOT; part < GPT_ANDROID_PRELOADED_NUM; part++) {
-		/* Skip pvmfw for now and set up it later */
-		if (part == GPT_ANDROID_PVMFW)
-			continue;
+		size = 0;
+		if (part == GPT_ANDROID_PVMFW) {
+			if (params->pvmfw_buffer_size == 0)
+				continue;
 
-		partition_name = GptPartitionNames[part];
-		err = get_partition_size(gpt, partition_name, slot_suffix, &size);
-		if (err)
-			return err;
-
-		available = kernel_buffer_end - buffer;
-		if (size > available)
-			goto overflow;
-
-		parts[part].buffer = buffer;
-		parts[part].alloced_size = size;
-		parts[part].loaded_size = 0;
-		VB2_DEBUG("Reserved buffer for '%s' %p[%zx]\n", partition_name,
-			  parts[part].buffer, parts[part].alloced_size);
-		buffer += size;
+			err = reserve_buffer_for_partition(ops, part, params->pvmfw_buffer,
+							   params->pvmfw_buffer_size, &size);
+			if (err)
+				return err;
+		} else {
+			err = reserve_buffer_for_partition(ops, part, buffer,
+							   kernel_buffer_end - buffer, &size);
+			if (err)
+				return err;
+			buffer += size;
+		}
 	}
-
-	/* If pvmfw is not requested to load then skip any preparions */
-	if (params->pvmfw_buffer_size == 0)
-		return AVB_IO_RESULT_OK;
-
-	partition_name = GptPartitionNames[GPT_ANDROID_PVMFW];
-	err = get_partition_size(gpt, partition_name, slot_suffix, &size);
-	if (err)
-		return err;
-
-	/* Make sure the buffer is big enough */
-	available = params->pvmfw_buffer_size;
-	if (size > available)
-		goto overflow;
-
-	parts[GPT_ANDROID_PVMFW].buffer = params->pvmfw_buffer;
-	parts[GPT_ANDROID_PVMFW].alloced_size = params->pvmfw_buffer_size;
-	parts[GPT_ANDROID_PVMFW].loaded_size = 0;
-
 	return AVB_IO_RESULT_OK;
-overflow:
-	VB2_DEBUG("Buffer too small for '%s': has %lu requested %" PRIu64 "\n",
-			partition_name, kernel_buffer_end - buffer, size);
-
-	return AVB_IO_RESULT_ERROR_INSUFFICIENT_SPACE;
-
 }
 
 AvbIOResult vb2_android_get_buffer(AvbOps *ops,
@@ -260,7 +264,7 @@ static AvbIOResult get_preloaded_partition(AvbOps *ops,
 	}
 
 	if (num_bytes > part->alloced_size) {
-		VB2_DEBUG("Try to load too many bytes (%ld) into buffer of size (%ld) for %s\n",
+		VB2_DEBUG("Try to load too many bytes (%zu) into buffer of size (%zu) for %s\n",
 			  num_bytes, part->alloced_size, partition);
 		num_bytes = part->alloced_size;
 	}
@@ -274,7 +278,7 @@ static AvbIOResult get_preloaded_partition(AvbOps *ops,
 	*out_pointer = part->buffer;
 	*out_num_bytes_preloaded = VB2_MIN(num_bytes, data_size);
 	part->loaded_size = data_size;
-	VB2_DEBUG("Load %s into %p bytes:%lx\n", partition, *out_pointer, num_bytes);
+	VB2_DEBUG("Load %s into %p bytes:%zx\n", partition, *out_pointer, num_bytes);
 
 	return AVB_IO_RESULT_OK;
 }
@@ -283,12 +287,14 @@ static AvbIOResult read_rollback_index(AvbOps *ops,
 				       size_t rollback_index_slot,
 				       uint64_t *out_rollback_index)
 {
-	/*
-	 * TODO(b/324230492): Implement rollback protection
-	 * For now we always return 0 as the stored rollback index.
-	 */
-	VB2_DEBUG("TODO: not implemented yet\n");
-	if (out_rollback_index != NULL)
+	if (rollback_index_slot != 0 || out_rollback_index == NULL)
+		return AVB_IO_RESULT_ERROR_NO_SUCH_VALUE;
+
+	struct vboot_avb_ctx *avbctx = user_data(ops);
+	struct vb2_shared_data *sd = vb2_get_sd(avbctx->vb2_ctx);
+	if (!(vb2api_gbb_get_flags(avbctx->vb2_ctx) & VB2_GBB_FLAG_DISABLE_ROLLBACK_CHECK))
+		*out_rollback_index = sd->kernel_version_secdata;
+	else
 		*out_rollback_index = 0;
 
 	return AVB_IO_RESULT_OK;

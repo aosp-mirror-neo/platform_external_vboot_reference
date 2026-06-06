@@ -8,14 +8,14 @@ third_party {
   license_type: RESTRICTED
   license_note: "would be NOTICE save for scripts/image_signing/lib/shflags/shflags"
   last_upgrade_date {
-    year: 2025
-    month: 8
-    day: 11
+    year: 2026
+    month: 5
+    day: 8
   }
   identifier {
     type: "Git"
     value: "https://chromium.googlesource.com/chromiumos/platform/vboot_reference"
-    version: "26130316a50bfeaaedd8b3fda37b144f3eafd423"
+    version: "b6cc9345426744196ce8bb23a39f0db8c14a8138"
     primary_source: true
   }
 }

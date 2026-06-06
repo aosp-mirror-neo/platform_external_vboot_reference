@@ -111,7 +111,7 @@ static int AcquireCrossystemLock(void)
 /* Release the lock for crossystem SetSystemProperty call. */
 static int ReleaseCrossystemLock(int lock_fd)
 {
-	if (flock(lock_fd, F_UNLCK) < 0)
+	if (flock(lock_fd, LOCK_UN) < 0)
 		return -1;
 
 	close(lock_fd);
@@ -509,6 +509,8 @@ int VbGetSystemPropertyInt(const char *name)
 		value = vb2_get_nv_storage(VB2_NV_DEV_BOOT_SIGNED_ONLY);
 	} else if (!strcasecmp(name,"dev_enable_udc")) {
 		value = vb2_get_nv_storage(VB2_NV_DEV_ENABLE_UDC);
+	} else if (!strcasecmp(name,"dev_fastboot_en")) {
+		value = vb2_get_nv_storage(VB2_NV_DEV_ENABLE_FASTBOOT);
 	} else if (!strcasecmp(name,"display_request")) {
 		value = vb2_get_nv_storage(VB2_NV_DISPLAY_REQUEST);
 	} else if (!strcasecmp(name,"recovery_subcode")) {
@@ -565,6 +567,8 @@ int VbGetSystemPropertyInt(const char *name)
 		}
 	} else if (!strcasecmp(name, "post_ec_sync_delay")) {
 		value = vb2_get_nv_storage(VB2_NV_POST_EC_SYNC_DELAY);
+	} else if (!strcasecmp(name, "oem_lock")) {
+		value = vb2_get_nv_storage(VB2_NV_OEM_LOCK);
 	}
 
 	return value;
@@ -760,6 +764,11 @@ static int VbSetSystemPropertyIntInternal(const char *name, int value)
 		return vb2_set_nv_storage(VB2_NV_KERNEL_MAX_ROLLFORWARD, value);
 	} else if (!strcasecmp(name, "post_ec_sync_delay")) {
 		return vb2_set_nv_storage(VB2_NV_POST_EC_SYNC_DELAY, value);
+	} else if (!strcasecmp(name, "oem_lock")) {
+		return vb2_set_nv_storage_with_backup(VB2_NV_OEM_LOCK, value);
+	} else if (!strcasecmp(name, "dev_fastboot_en")) {
+		return vb2_set_nv_storage_with_backup(
+			VB2_NV_DEV_ENABLE_FASTBOOT, value);
 	}
 
 	return -1;
@@ -938,7 +947,7 @@ int vb2_read_nv_storage_flashrom(struct vb2_context *ctx)
 	struct firmware_image image = {
 		.programmer = FLASHROM_PROGRAMMER_INTERNAL_AP,
 	};
-	if (flashrom_read(&image, VBNV_FMAP_REGION))
+	if (flashrom_read_region(&image, VBNV_FMAP_REGION, 0) != VB2_SUCCESS)
 		return -1;
 
 	index = vb2_nv_index(image.data, image.size, vbnv_size);
@@ -962,7 +971,7 @@ int vb2_write_nv_storage_flashrom(struct vb2_context *ctx)
 	struct firmware_image image = {
 		.programmer = FLASHROM_PROGRAMMER_INTERNAL_AP,
 	};
-	if (flashrom_read(&image, VBNV_FMAP_REGION))
+	if (flashrom_read_region(&image, VBNV_FMAP_REGION, 0) != VB2_SUCCESS)
 		return -1;
 
 	index = vb2_nv_index(image.data, image.size, vbnv_size) + 1;
@@ -978,12 +987,12 @@ int vb2_write_nv_storage_flashrom(struct vb2_context *ctx)
 	}
 
 	memcpy(&image.data[index * vbnv_size], ctx->nvdata, vbnv_size);
-	if (flashrom_write(&image, VBNV_FMAP_REGION)) {
+	if (flashrom_write_region(&image, VBNV_FMAP_REGION, true, 0) != VB2_SUCCESS) {
 		rv = -1;
 		goto exit;
 	}
 
- exit:
+exit:
 	free(image.data);
 	return rv;
 }

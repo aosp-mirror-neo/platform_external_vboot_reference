@@ -576,15 +576,21 @@ static void dev_switch_tests(void)
 	TEST_NEQ(ctx->flags & VB2_CONTEXT_DEVELOPER_MODE, 0, "  ctx in dev");
 	TEST_EQ(mock_tpm_clear_called, 0, "  no tpm clear");
 
-	/* Any normal mode boot clears dev boot flags */
+	/*
+	 * Any normal mode boot clears dev boot flags except boot external and
+	 * enable fastboot which are set
+	 */
 	reset_common_data();
-	vb2_nv_set(ctx, VB2_NV_DEV_BOOT_EXTERNAL, 1);
+	vb2_nv_set(ctx, VB2_NV_DEV_BOOT_EXTERNAL, 0);
+	vb2_nv_set(ctx, VB2_NV_DEV_ENABLE_FASTBOOT, 0);
 	vb2_nv_set(ctx, VB2_NV_DEV_BOOT_ALTFW, 1);
 	vb2_nv_set(ctx, VB2_NV_DEV_BOOT_SIGNED_ONLY, 1);
 	vb2_nv_set(ctx, VB2_NV_DEV_DEFAULT_BOOT, 1);
 	TEST_SUCC(vb2_check_dev_switch(ctx), "dev mode off");
 	TEST_EQ(vb2_nv_get(ctx, VB2_NV_DEV_BOOT_EXTERNAL),
-		0, "  cleared dev boot external");
+		1, "  set dev boot external");
+	TEST_EQ(vb2_nv_get(ctx, VB2_NV_DEV_ENABLE_FASTBOOT),
+		1, "  set dev enable fastboot");
 	TEST_EQ(vb2_nv_get(ctx, VB2_NV_DEV_BOOT_ALTFW),
 		0, "  cleared dev boot altfw");
 	TEST_EQ(vb2_nv_get(ctx, VB2_NV_DEV_BOOT_SIGNED_ONLY),
@@ -1110,6 +1116,129 @@ static void fill_dev_boot_flags_tests(void)
 	vb2_fill_dev_boot_flags(ctx);
 	TEST_TRUE(ctx->flags & VB2_CONTEXT_DEV_BOOT_ALTFW_ALLOWED,
 		  "dev boot altfw - all flags set");
+
+	/* Dev boot - disabled by OEM lock */
+	reset_common_data();
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_DEV_BOOT_ALLOWED,
+		   "dev boot - OEM lock disabled");
+
+	/* Dev boot - force enabled by GBB with OEM lock */
+	reset_common_data();
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_DEV_SWITCH_ON;
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_DEV_BOOT_ALLOWED,
+		  "dev boot - GBB force dev on with OEM lock");
+
+	/* Fastboot - allowed in dev by GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT;
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		  "fastboot allowed - dev mode + GBB flag");
+
+	/* Fastboot - allowed in dev by OEM unlock and fastboot enabled */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 0);
+	vb2_nv_set(ctx, VB2_NV_DEV_ENABLE_FASTBOOT, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		  "fastboot allowed - dev mode + OEM unlock + fastboot en");
+
+	/* Fastboot - allowed in dev by GBB flag with OEM lock */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT;
+	gbb.flags |= VB2_GBB_FLAG_FORCE_DEV_SWITCH_ON;
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		  "fastboot allowed - dev mode + GBB flag + OEM lock + force dev");
+
+	/* Fastboot - allowed in dev by GBB flag with fastboot disabled */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT;
+	gbb.flags |= VB2_GBB_FLAG_FORCE_DEV_SWITCH_ON;
+	vb2_nv_set(ctx, VB2_NV_DEV_ENABLE_FASTBOOT, 0);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		  "fastboot allowed - dev mode + GBB flag + fastboot dis + force dev");
+
+	/* Fastboot - not allowed in dev with OEM lock, fastboot enabled and no GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	vb2_nv_set(ctx, VB2_NV_DEV_ENABLE_FASTBOOT, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot not allowed - dev mode + OEM lock + fastboot en + no GBB flag");
+
+	/* Fastboot - not allowed in dev with OEM unlock, fastboot disabled and no GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot not allowed - dev mode + OEM unlock + fastboot dis + no GBB flag");
+
+	/* Fastboot - not allowed in dev when DEV_BOOT_ALLOWED is disabled */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_DEVELOPER);
+	fwmp->flags |= VB2_SECDATA_FWMP_DEV_DISABLE_BOOT;
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot not allowed - dev mode + FWMP disable boot");
+
+	/* Fastboot - allowed in manual recovery by GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_MANUAL_RECOVERY, VB2_RECOVERY_RO_MANUAL);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT;
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		  "fastboot allowed - manual recovery + GBB flag");
+
+	/* Fastboot - not allowed in manual recovery with OEM unlock but no GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_MANUAL_RECOVERY, VB2_RECOVERY_RO_MANUAL);
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 0);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot not allowed - manual recovery + OEM unlock + no GBB flag");
+
+	/* Fastboot - allowed in normal mode by GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_NORMAL);
+	gbb.flags |= VB2_GBB_FLAG_FORCE_UNLOCK_FASTBOOT;
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 0);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot allowed - normal mode + GBB flag");
+
+	/* Fastboot - not allowed in normal mode by OEM Lock and not GBB flag */
+	reset_common_data();
+	SET_BOOT_MODE(ctx, VB2_BOOT_MODE_NORMAL);
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_FASTBOOT_ALLOWED,
+		   "fastboot not allowed - normal mode + OEM lock + no GBB flag");
+
+	/* OEM Lock - enabled if non-zero */
+	reset_common_data();
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 1);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_TRUE(ctx->flags & VB2_CONTEXT_OEM_LOCK_ENABLED,
+		   "OEM Lock enabled - OEM Lock");
+
+	/* OEM Lock - disabled if zero */
+	reset_common_data();
+	vb2_nv_set(ctx, VB2_NV_OEM_LOCK, 0);
+	vb2_fill_dev_boot_flags(ctx);
+	TEST_FALSE(ctx->flags & VB2_CONTEXT_OEM_LOCK_ENABLED,
+		   "OEM Lock disabled - OEM unlock");
 }
 
 static void use_dev_screen_short_delay_tests(void)

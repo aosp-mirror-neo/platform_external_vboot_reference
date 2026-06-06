@@ -16,8 +16,11 @@
 #include "vboot_host.h"
 #include "util_misc.h"
 
+#define ENV_PKCS11_PIN "VBOOT_PKCS11_PIN"
+
 struct pkcs11_key {
 	CK_OBJECT_HANDLE handle;
+	CK_OBJECT_HANDLE public_handle;
 	CK_SESSION_HANDLE session;
 };
 
@@ -141,6 +144,17 @@ struct pkcs11_key *pkcs11_get_key(int slot_id, char *label)
 		return NULL;
 	}
 
+	char *session_pin = getenv(ENV_PKCS11_PIN);
+	if (session_pin != NULL) {
+		result = p11->C_Login(p11_key->session, CKU_USER, (CK_UTF8CHAR *)session_pin,
+				      strlen(session_pin));
+		if (result != CKR_OK) {
+			fprintf(stderr, "Failed to login with provided PIN\n");
+			pkcs11_free_key(p11_key);
+			return NULL;
+		}
+	}
+
 	/* Find the private key */
 	CK_OBJECT_CLASS class_value = CKO_PRIVATE_KEY;
 	CK_ATTRIBUTE attributes[] = {
@@ -150,6 +164,15 @@ struct pkcs11_key *pkcs11_get_key(int slot_id, char *label)
 	if (pkcs11_find(p11_key->session, attributes, ARRAY_SIZE(attributes),
 			&p11_key->handle) != VB2_SUCCESS) {
 		fprintf(stderr, "Failed to find the key with label '%s'\n", label);
+		pkcs11_free_key(p11_key);
+		return NULL;
+	}
+
+	/* Find the corresponding public key */
+	class_value = CKO_PUBLIC_KEY;
+	if (pkcs11_find(p11_key->session, attributes, ARRAY_SIZE(attributes),
+			&p11_key->public_handle) != VB2_SUCCESS) {
+		fprintf(stderr, "Failed to find the public key with label '%s'\n", label);
 		pkcs11_free_key(p11_key);
 		return NULL;
 	}
@@ -198,7 +221,7 @@ enum vb2_signature_algorithm pkcs11_get_sig_alg(struct pkcs11_key *p11_key)
 	}
 	CK_ULONG modulus_bits = 0;
 	CK_ATTRIBUTE modulus_attr = {CKA_MODULUS_BITS, &modulus_bits, sizeof(modulus_bits)};
-	if (p11->C_GetAttributeValue(p11_key->session, p11_key->handle, &modulus_attr, 1) !=
+	if (p11->C_GetAttributeValue(p11_key->session, p11_key->public_handle, &modulus_attr, 1) !=
 	    CKR_OK) {
 		fprintf(stderr, "Failed to get modulus bits\n");
 		return VB2_SIG_INVALID;
@@ -306,5 +329,8 @@ void pkcs11_free_key(struct pkcs11_key *p11_key)
 	CK_RV result = p11->C_CloseSession(p11_key->session);
 	if (result != CKR_OK)
 		fprintf(stderr, "Failed to close session\n");
+	result = p11->C_Finalize(NULL);
+	if (result != CKR_OK)
+		fprintf(stderr, "Failed to C_Finalize\n");
 	free(p11_key);
 }

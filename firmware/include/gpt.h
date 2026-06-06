@@ -60,6 +60,9 @@ extern "C" {
 #define GPT_ENT_TYPE_ANDROID_VBMETA \
 	{{{0x88434509,0xd9d1,0x487d,0xb8,0x2c,{0x15,0xef,0x96,0x4c,0xbd,0x4b}}}}
 
+#define GPT_DISK_UUID_RECOVERY \
+	{{{0x6abf1279,0x999c,0x4f95,0x81,0x24,{0xae,0x38,0x31,0x7f,0x0b,0x95}}}}
+
 #define UUID_NODE_LEN 6
 #define GUID_SIZE 16
 #define GUID_STRLEN 37
@@ -108,6 +111,8 @@ typedef struct {
 
 #define GPTHEADER_EXPECTED_SIZE 92
 
+#define GPTENTRY_NAME_LEN 36
+
 /*
  * GPT partition entry defines the starting and ending LBAs of a partition.  It
  * also contains the unique GUID, type, and attribute bits.
@@ -131,13 +136,11 @@ typedef struct {
 		} __attribute__((packed)) fields;
 		uint64_t whole;
 	} attrs;
-	uint16_t name[36];  /* UTF-16 encoded partition name */
+	uint16_t name[GPTENTRY_NAME_LEN];  /* UTF-16 encoded partition name */
 	/* Remainder of entry is reserved and should be 0 */
 } __attribute__((packed)) GptEntry;
 
 #define GPTENTRY_EXPECTED_SIZE 128
-
-#define GUID_STRLEN 37
 
 typedef enum {
 	GPT_GUID_LOWERCASE,

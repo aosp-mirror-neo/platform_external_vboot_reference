@@ -19,6 +19,10 @@ FILE_TYPE(BIOS_IMAGE,       "bios",          "Chrome OS BIOS image",
 	  R_(ft_recognize_bios_image),
 	  S_(ft_show_bios),
 	  S_(ft_sign_bios))
+FILE_TYPE(GSCVD,            "gscvd",         "GSC verification data (RO_GSCVD)",
+	  R_(ft_recognize_gscvd),
+	  S_(ft_show_gscvd),
+	  NONE)
 FILE_TYPE(GBB,              "gbb",           "GBB",
 	  R_(ft_recognize_gbb),
 	  S_(ft_show_gbb),
@@ -76,3 +80,7 @@ FILE_TYPE(USBPD1,           "usbpd1",        "USB-PD charger image (v1.0)",
 	  R_(ft_recognize_usbpd1),
 	  S_(ft_show_usbpd1),
 	  S_(ft_sign_usbpd1))
+FILE_TYPE(RO_CHKSUM,         "ro_chksum",    "RO device image",
+	  R_(ft_recognize_ro_chksum),
+	  S_(ft_show_ro_chksum),
+	  S_(ft_sign_ro_chksum))

@@ -149,7 +149,7 @@ static void reset_common_data(enum reset_type t)
 		sd->kernel_version = 0x20004;
 		sd->kernel_version_secdata = 0x20002;
 		sd->flags |= VB2_SD_FLAG_KERNEL_SIGNED;
-		ctx->flags |= VB2_CONTEXT_ALLOW_KERNEL_ROLL_FORWARD;
+		ctx->flags |= VB2_CONTEXT_DEPRECATED_ALLOW_KERNEL_ROLL_FORWARD;
 	}
 };
 
@@ -191,16 +191,6 @@ vb2_error_t vb2ex_read_resource(struct vb2_context *c,
 	return VB2_SUCCESS;
 }
 
-vb2_error_t vb2_load_kernel_keyblock(struct vb2_context *c)
-{
-	return mock_load_kernel_keyblock_retval;
-}
-
-vb2_error_t vb2_load_kernel_preamble(struct vb2_context *c)
-{
-	return mock_load_kernel_preamble_retval;
-}
-
 vb2_error_t vb2_unpack_key_buffer(struct vb2_public_key *key,
 				  const uint8_t *buf, uint32_t size)
 {
@@ -222,43 +212,6 @@ vb2_error_t vb2_verify_digest(const struct vb2_public_key *key,
 }
 
 /* Tests */
-
-static void load_kernel_vblock_tests(void)
-{
-	reset_common_data(FOR_PHASE1);
-	TEST_SUCC(vb2api_load_kernel_vblock(ctx), "load vblock good");
-
-	reset_common_data(FOR_PHASE1);
-	mock_load_kernel_keyblock_retval = VB2_ERROR_MOCK;
-	TEST_EQ(vb2api_load_kernel_vblock(ctx), VB2_ERROR_MOCK,
-		"load vblock bad keyblock");
-
-	reset_common_data(FOR_PHASE1);
-	mock_load_kernel_preamble_retval = VB2_ERROR_MOCK;
-	TEST_EQ(vb2api_load_kernel_vblock(ctx), VB2_ERROR_MOCK,
-		"load vblock bad preamble");
-}
-
-static void get_kernel_size_tests(void)
-{
-	uint32_t offs, size;
-
-	reset_common_data(FOR_PHASE2);
-	offs = size = 0;
-	TEST_SUCC(vb2api_get_kernel_size(ctx, &offs, &size), "get size good");
-	TEST_EQ(offs, 0x10000, "  offset");
-	TEST_EQ(size, sizeof(kernel_data), "  size");
-
-	/* Don't need to pass pointers */
-	reset_common_data(FOR_PHASE2);
-	TEST_SUCC(vb2api_get_kernel_size(ctx, NULL, NULL), "get size null");
-
-	reset_common_data(FOR_PHASE2);
-	sd->preamble_size = 0;
-	TEST_EQ(vb2api_get_kernel_size(ctx, &offs, &size),
-		VB2_ERROR_API_GET_KERNEL_SIZE_PREAMBLE,
-		"get size no preamble");
-}
 
 static void verify_kernel_data_tests(void)
 {
@@ -318,50 +271,9 @@ static void verify_kernel_data_tests(void)
 	kernel_data[3] ^= 0xd0;
 }
 
-static void phase3_tests(void)
+int main(int argc, char *argv[])
 {
-	uint32_t v;
-
-	reset_common_data(FOR_PHASE3);
-	TEST_SUCC(vb2api_kernel_phase3(ctx), "phase3 good");
-	v = vb2_secdata_kernel_get(ctx, VB2_SECDATA_KERNEL_VERSIONS);
-	TEST_EQ(v, 0x20004, "  version");
-
-	reset_common_data(FOR_PHASE3);
-	sd->kernel_version = 0x20001;
-	TEST_SUCC(vb2api_kernel_phase3(ctx), "phase3 no rollback");
-	v = vb2_secdata_kernel_get(ctx, VB2_SECDATA_KERNEL_VERSIONS);
-	TEST_EQ(v, 0x20002, "  version");
-
-	reset_common_data(FOR_PHASE3);
-	sd->flags &= ~VB2_SD_FLAG_KERNEL_SIGNED;
-	TEST_SUCC(vb2api_kernel_phase3(ctx), "phase3 unsigned kernel");
-	v = vb2_secdata_kernel_get(ctx, VB2_SECDATA_KERNEL_VERSIONS);
-	TEST_EQ(v, 0x20002, "  version");
-
-	reset_common_data(FOR_PHASE3);
-	ctx->flags |= VB2_CONTEXT_RECOVERY_MODE;
-	TEST_SUCC(vb2api_kernel_phase3(ctx), "phase3 recovery");
-	v = vb2_secdata_kernel_get(ctx, VB2_SECDATA_KERNEL_VERSIONS);
-	TEST_EQ(v, 0x20002, "  version");
-
-	reset_common_data(FOR_PHASE3);
-	ctx->flags &= ~VB2_CONTEXT_ALLOW_KERNEL_ROLL_FORWARD;
-	TEST_SUCC(vb2api_kernel_phase3(ctx), "phase3 no rollforward");
-	v = vb2_secdata_kernel_get(ctx, VB2_SECDATA_KERNEL_VERSIONS);
-	TEST_EQ(v, 0x20002, "  version");
-
-	reset_common_data(FOR_PHASE3);
-	sd->status &= ~VB2_SD_STATUS_SECDATA_KERNEL_INIT;
-	TEST_ABORT(vb2api_kernel_phase3(ctx), "phase3 set fail");
-}
-
-int main(int argc, char* argv[])
-{
-	load_kernel_vblock_tests();
-	get_kernel_size_tests();
 	verify_kernel_data_tests();
-	phase3_tests();
 
 	return gTestSuccess ? 0 : 255;
 }

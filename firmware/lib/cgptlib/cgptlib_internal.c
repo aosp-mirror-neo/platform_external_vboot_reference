@@ -163,6 +163,10 @@ int CheckHeader(GptHeader *h, int is_secondary,
 								sector_bytes))
 		return 1;
 
+	if (CalculateEntriesSectors(h, sector_bytes) * sector_bytes >
+	    GPT_ENTRIES_ALLOC_SIZE)
+		return 1;
+
 	/* Success */
 	return 0;
 }
@@ -474,14 +478,6 @@ void SetEntryErrorCounter(GptEntry *e, int error_counter)
 	e->attrs.fields.gpt_att |=
             (error_counter << CGPT_ATTRIBUTE_ERROR_COUNTER_OFFSET) &
             CGPT_ATTRIBUTE_ERROR_COUNTER_MASK;
-}
-
-test_mockable
-void GetCurrentKernelUniqueGuid(GptData *gpt, void *dest)
-{
-	GptEntry *entries = (GptEntry *)gpt->primary_entries;
-	GptEntry *e = entries + gpt->current_kernel;
-	memcpy(dest, &e->unique, sizeof(Guid));
 }
 
 void GptModified(GptData *gpt) {

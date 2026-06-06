@@ -92,14 +92,6 @@ enum vb2_resource_index {
 	 * the vblock.
 	 */
 	VB2_RES_FW_VBLOCK,
-
-	/*
-	 * Kernel verified boot block (keyblock+preamble) for the current
-	 * kernel partition.  Used only by vb2api_kernel_load_vblock().
-	 * Contents are allowed to change between calls to that function (to
-	 * allow multiple kernels to be examined).
-	 */
-	VB2_RES_KERNEL_VBLOCK,
 };
 
 /* Digest ID for vbapi_get_pcr_digest() */
@@ -217,29 +209,13 @@ enum vb2_pcr_digest {
  *
  *	Find a boot device (you're on your own here).
  *
- *	Call vb2api_load_kernel_vblock() for each kernel partition on the
- *	boot device, until one succeeds.
- *
- *	When that succeeds, call vb2api_get_kernel_size() to determine where
- *	the kernel is located in the stream and how big it is.  Load or map
- *	the kernel.  (Again, you're on your own.  This is the responsibility of
- *	the caller so that the caller can choose whether to allocate a buffer,
- *	load the kernel data into a predefined area of RAM, or directly map a
- *	kernel file into the address space.  Note that technically it doesn't
- *	matter whether the kernel data is even in the same file or stream as
- *	the vblock, as long as the caller loads the right data.
- *
- *	Call vb2api_verify_kernel_data() on the kernel data.
+ *	Call vb2api_load_kernel() for each kernel partition on the
+ *	boot device, until one succeeds.  This function verifies the kernel's
+ *	vblock and data, and loads the kernel into the destination buffer if
+ *	successful.
  *
  *	If you ran out of kernels before finding a good one, call vb2api_fail()
  *	with an appropriate recovery reason.
- *
- *	Set the VB2_CONTEXT_ALLOW_KERNEL_ROLL_FORWARD flag if the current
- *	kernel partition has the successful flag (that is, it's already known
- *	or assumed to be a functional kernel partition).
- *
- *	Call vb2api_kernel_phase3().  This cleans up from kernel verification
- *	and updates the secure data if needed.
  *
  *	Lock down wherever you keep secdata_kernel.  It should no longer be
  *	writable this boot.
@@ -402,7 +378,7 @@ vb2_error_t vb2api_secdata_fwmp_check(struct vb2_context *ctx, uint8_t *size);
  * If the failure occurred before choosing a firmware slot, or both slots have
  * failed in successive boots, request recovery.
  *
- * This may be called before vb2api_phase1() to indicate errors in the boot
+ * This may be called before vb2api_fw_phase1() to indicate errors in the boot
  * process prior to the start of vboot.  On return, the calling firmware should
  * check for updates to secdata and/or nvdata, then reboot.
  *
@@ -606,14 +582,12 @@ struct vb2_kernel_params {
 	 */
 	/* Handle of disk containing loaded kernel. */
 	vb2ex_disk_handle_t disk_handle;
-	/* Partition number on disk to boot (1...M). */
-	uint32_t partition_number;
 	/* Offset of bootloader image from `kernel_buffer` address. */
 	uint64_t bootloader_offset;
 	/* Size of bootloader image in bytes. */
 	uint32_t bootloader_size;
 	/* UniquePartitionGuid for boot partition. */
-	uint8_t partition_guid[16];
+	Guid partition_guid;
 	/* Flags with kernel type. */
 	uint32_t flags;
 	/* Ramdisk address */
@@ -625,11 +599,11 @@ struct vb2_kernel_params {
 	/* Size of the bootconfig */
 	size_t bootconfig_size;
 	/* Pointer to Android vendor command line buffer */
-	char *vendor_cmdline_buffer;
-	/* Address of the region with kernel cmdline parameters. */
-	char *vboot_cmdline_buffer;
-	/* Size of the region with kernel cmdline parameters. */
-	uint32_t vboot_cmdline_size;
+	char *real_cmdline_ptr;
+	/* Address of the region with bootconfig parameters. */
+	char *bootconfig_cmdline_buffer;
+	/* Size of the region with bootconfig parameters. */
+	uint32_t bootconfig_cmdline_size;
 
 	/*
 	 * Destination buffer for pvmfw. Shall be ignored if pvmfw_buffer_size is 0.
@@ -646,6 +620,10 @@ struct vb2_kernel_params {
 	uint32_t pvmfw_buffer_size;
 	/* Size of pvmfw partition in bytes in pvmfw buffer. */
 	uint32_t pvmfw_out_size;
+
+	/* dtbo address & size */
+	void *dtbo;
+	size_t dtbo_size;
 };
 
 /*****************************************************************************/
@@ -718,53 +696,27 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 			       struct vb2_kernel_params *params,
 			       struct vb2_disk_info *disk_info);
 
-/* miniOS flags */
+/* Network Based Recovery (NBR) flags */
 
-/* Boot from non-active miniOS partition only. */
-#define VB2_MINIOS_FLAG_NON_ACTIVE (1 << 0)
+/* Boot from non-active NBR partition only. */
+#define VB2_NBR_FLAG_NON_ACTIVE (1 << 0)
 
 /**
- * Attempt to load miniOS kernel from the specified device. On success, the
- * output fields of params will be filled. The caller should set the input
- * fields of params.
+ * Attempt to load Network Based Recovery (NBR) kernel from the specified device.
+ * On success, the output fields of params will be filled. The caller should set
+ * the input fields of params.
  *
  * @param ctx		Vboot context
  * @param params	Params specific to loading the kernel
  * @param disk_info	Disk from which to read kernel
- * @param minios_flags	Flags for miniOS
+ * @param nbr_flags	Flags for recovery mechanism
  *
  * @return VB2_SUCCESS, or non-zero error code.
  */
-vb2_error_t vb2api_load_minios_kernel(struct vb2_context *ctx,
-				      struct vb2_kernel_params *params,
-				      struct vb2_disk_info *disk_info,
-				      uint32_t minios_flags);
-
-/**
- * Load the verified boot block (vblock) for a kernel.
- *
- * This function may be called multiple times, to load and verify the
- * vblocks from multiple kernel partitions.
- *
- * @param ctx		Vboot context
- * @param stream	Kernel stream
- * @return VB2_SUCCESS, or error code on error.
- */
-vb2_error_t vb2api_load_kernel_vblock(struct vb2_context *ctx);
-
-/**
- * Get the size and offset of the kernel data for the most recent vblock.
- *
- * Valid after a successful call to vb2api_load_kernel_vblock().
- *
- * @param ctx		Vboot context
- * @param offset_ptr	Destination for offset in bytes of kernel data as
- *			reported by vblock.
- * @param size_ptr      Destination for size of kernel data in bytes.
- * @return VB2_SUCCESS, or error code on error.
- */
-vb2_error_t vb2api_get_kernel_size(struct vb2_context *ctx,
-				   uint32_t *offset_ptr, uint32_t *size_ptr);
+vb2_error_t vb2api_load_nbr_kernel(struct vb2_context *ctx,
+				   struct vb2_kernel_params *params,
+				   struct vb2_disk_info *disk_info,
+				   uint32_t nbr_flags);
 
 /**
  * Verify kernel data using the previously loaded kernel vblock.
@@ -780,17 +732,6 @@ vb2_error_t vb2api_get_kernel_size(struct vb2_context *ctx,
  */
 vb2_error_t vb2api_verify_kernel_data(struct vb2_context *ctx, const void *buf,
 				      uint32_t size);
-
-/**
- * Clean up after kernel verification.
- *
- * Call this after successfully loading a vblock and verifying kernel data,
- * or if you've run out of boot devices and/or kernel partitions.
- *
- * This cleans up intermediate data structures in the vboot context, and
- * updates the version in the secure data if necessary.
- */
-vb2_error_t vb2api_kernel_phase3(struct vb2_context *ctx);
 
 /**
  * Read the hardware ID from the GBB, and store it onto the given buffer.
@@ -1087,13 +1028,25 @@ void vb2ex_abort(void) __attribute__((noreturn));
  */
 vb2_error_t vb2ex_commit_data(struct vb2_context *ctx);
 
-/* Boot modes that vb2ex_get_android_bootmode can return */
+/* Boot modes that vb2ex_handle_android_misc_partition can return */
 enum vb2_android_bootmode {
 	/* Boot android normally */
 	VB2_ANDROID_NORMAL_BOOT = 0,
 	/* Boot android into recovery mode */
 	VB2_ANDROID_RECOVERY_BOOT = 1,
 };
+
+/**
+ * Create a sub-disk (slice) handle from an existing disk.
+ *
+ * @param parent	Parent disk information
+ * @param offset	Offset in sectors from the start of the parent disk
+ * @param size		Size in sectors of the slice
+ * @param child_out	Returns pointer to newly allocated child disk info
+ * @return VB2_SUCCESS, or non-zero error code.
+ */
+vb2_error_t vb2ex_slice_disk(vb2ex_disk_handle_t parent, uint64_t offset, uint64_t size,
+			     struct vb2_disk_info **child_out);
 
 /**
  * Get Android boot mode.
@@ -1107,10 +1060,10 @@ enum vb2_android_bootmode {
  * @param bootmode	Return requested boot mode for Android
  * @return VB2_SUCCESS, or non-zero error code.
  */
-vb2_error_t vb2ex_get_android_bootmode(struct vb2_context *ctx,
-				       vb2ex_disk_handle_t disk,
-				       GptData *gpt,
-				       enum vb2_android_bootmode *bootmode);
+vb2_error_t vb2ex_handle_android_misc_partition(struct vb2_context *ctx,
+						vb2ex_disk_handle_t disk,
+						GptData *gpt,
+						enum vb2_android_bootmode *bootmode);
 
 /*****************************************************************************/
 /* TPM functionality */

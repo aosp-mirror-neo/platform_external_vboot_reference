@@ -214,10 +214,14 @@ static vb2_error_t vb2_verify_kernel_vblock(struct vb2_context *ctx,
 	uint32_t key_version = keyblock->data_key.key_version;
 	if (ctx->boot_mode != VB2_BOOT_MODE_MANUAL_RECOVERY) {
 		if (key_version < (sd->kernel_version_secdata >> 16)) {
-			keyblock_valid = 0;
-			if (need_keyblock_valid) {
-				VB2_DEBUG("Key version too old.\n");
-				return VB2_ERROR_KERNEL_KEYBLOCK_VERSION_ROLLBACK;
+			if (vb2api_gbb_get_flags(ctx) & VB2_GBB_FLAG_DISABLE_ROLLBACK_CHECK) {
+				VB2_DEBUG("Ignoring kernel key rollback due to GBB flag\n");
+			} else {
+				keyblock_valid = 0;
+				if (need_keyblock_valid) {
+					VB2_DEBUG("Key version too old.\n");
+					return VB2_ERROR_KERNEL_KEYBLOCK_VERSION_ROLLBACK;
+				}
 			}
 		}
 		if (key_version > VB2_MAX_KEY_VERSION) {
@@ -273,10 +277,14 @@ static vb2_error_t vb2_verify_kernel_vblock(struct vb2_context *ctx,
 	if (need_keyblock_valid && (lpflags & VB2_LOAD_PARTITION_FLAG_MINIOS)) {
 		if (preamble->kernel_version <
 		    (sd->kernel_version_secdata >> 24)) {
-			keyblock_valid = 0;
-			if (need_keyblock_valid) {
-				VB2_DEBUG("miniOS kernel version too old.\n");
-				return VB2_ERROR_KERNEL_PREAMBLE_VERSION_ROLLBACK;
+			if (vb2api_gbb_get_flags(ctx) & VB2_GBB_FLAG_DISABLE_ROLLBACK_CHECK) {
+				VB2_DEBUG("Ignoring kernel key rollback due to GBB flag\n");
+			} else {
+				keyblock_valid = 0;
+				if (need_keyblock_valid) {
+					VB2_DEBUG("miniOS kernel version too old.\n");
+					return VB2_ERROR_KERNEL_PREAMBLE_VERSION_ROLLBACK;
+				}
 			}
 		}
 		if (preamble->kernel_version > 0xff) {
@@ -306,8 +314,13 @@ static vb2_error_t vb2_verify_kernel_vblock(struct vb2_context *ctx,
 	if (need_keyblock_valid &&
 	    ctx->boot_mode != VB2_BOOT_MODE_MANUAL_RECOVERY &&
 	    *kernel_version < sd->kernel_version_secdata) {
-		VB2_DEBUG("Kernel version too low.\n");
-		return VB2_ERROR_KERNEL_PREAMBLE_VERSION_ROLLBACK;
+		if (vb2api_gbb_get_flags(ctx) & VB2_GBB_FLAG_DISABLE_ROLLBACK_CHECK) {
+			VB2_DEBUG("Ignoring kernel version rollback due to GBB flag\n");
+		} else {
+			VB2_DEBUG("Kernel version too low.\n");
+			return VB2_ERROR_KERNEL_PREAMBLE_VERSION_ROLLBACK;
+		}
+
 	}
 
 	VB2_DEBUG("Kernel preamble is good.\n");
@@ -466,15 +479,16 @@ static vb2_error_t try_minios_kernel(struct vb2_context *ctx,
 	if (rv)
 		return VB2_ERROR_LK_NO_KERNEL_FOUND;
 
+	params->disk_handle = disk_info->handle;
 	sd->kernel_version = kernel_version;
 
 	return rv;
 }
 
-static vb2_error_t try_minios_sectors(struct vb2_context *ctx,
-				      struct vb2_kernel_params *params,
-				      struct vb2_disk_info *disk_info,
-				      uint64_t start, uint64_t count)
+static vb2_error_t try_nbr_sectors(struct vb2_context *ctx,
+				   struct vb2_kernel_params *params,
+				   struct vb2_disk_info *disk_info,
+				   uint64_t start, uint64_t count)
 {
 	const uint32_t buf_size = count * disk_info->bytes_per_lba;
 	char *buf;
@@ -502,25 +516,52 @@ static vb2_error_t try_minios_sectors(struct vb2_context *ctx,
 	VbExStreamClose(stream);
 
 	for (isector = 0; isector < count; isector++) {
-		if (memcmp(buf + isector * disk_info->bytes_per_lba,
-			   VB2_KEYBLOCK_MAGIC, VB2_KEYBLOCK_MAGIC_SIZE))
-			continue;
-		VB2_DEBUG("Match on sector %" PRIu64 " / %" PRIu64 "\n",
-			  start + isector,
-			  disk_info->lba_count - 1);
-		rv = try_minios_kernel(ctx, params, disk_info, start + isector);
-		if (rv == VB2_SUCCESS)
-			break;
+		void *sector = buf + isector * disk_info->bytes_per_lba;
+		/* Try legacy MiniOS recovery kernel */
+		if (!memcmp(sector, VB2_KEYBLOCK_MAGIC, VB2_KEYBLOCK_MAGIC_SIZE)) {
+			VB2_DEBUG("Match MiniOS on sector %" PRIu64 " / %" PRIu64 "\n",
+				  start + isector,
+				  disk_info->lba_count - 1);
+			rv = try_minios_kernel(ctx, params, disk_info, start + isector);
+			if (rv == VB2_SUCCESS)
+				break;
+		}
+
+#ifdef USE_LIBAVB
+		/* Try OTA recovery partition */
+		static const Guid recovery_disk_uuid = GPT_DISK_UUID_RECOVERY;
+		GptHeader *recovery_header = (GptHeader *)sector;
+		if (!memcmp(&recovery_header->disk_uuid, &recovery_disk_uuid, sizeof(Guid)) &&
+		    recovery_header->my_lba == GPT_PMBR_SECTORS &&
+		    start + isector > 0) {
+			struct vb2_disk_info *child_disk;
+			uint64_t lba_start = start + isector - 1; /* disk UUID is in sector 1 */
+			uint64_t size = recovery_header->alternate_lba + 1;
+
+			VB2_DEBUG("Match OTA recovery on sector %" PRIu64 " / %" PRIu64 "\n",
+				  start + isector,
+				  disk_info->lba_count - 1);
+
+			if (lba_start + size > disk_info->lba_count)
+				continue;
+			if (vb2ex_slice_disk(disk_info->handle, lba_start, size, &child_disk))
+				continue;
+
+			rv = vb2api_load_kernel(ctx, params, child_disk);
+			if (rv == VB2_SUCCESS)
+				break;
+		}
+#endif
 	}
 
 	free(buf);
 	return rv;
 }
 
-static vb2_error_t try_minios_sector_region(struct vb2_context *ctx,
-					    struct vb2_kernel_params *params,
-					    struct vb2_disk_info *disk_info,
-					    int end_region)
+static vb2_error_t try_nbr_region(struct vb2_context *ctx,
+				  struct vb2_kernel_params *params,
+				  struct vb2_disk_info *disk_info,
+				  int end_region)
 {
 	const uint64_t disk_count_half = (disk_info->lba_count + 1) / 2;
 	const uint64_t check_count_256 = 256 * 1024
@@ -547,8 +588,7 @@ static vb2_error_t try_minios_sector_region(struct vb2_context *ctx,
 
 	VB2_DEBUG("Checking %s of disk for kernels...\n", region_name);
 	for (sector = start; sector < end; sector += batch_count) {
-		rv = try_minios_sectors(ctx, params, disk_info, sector,
-					batch_count);
+		rv = try_nbr_sectors(ctx, params, disk_info, sector, batch_count);
 		if (rv == VB2_SUCCESS)
 			return rv;
 	}
@@ -558,29 +598,23 @@ static vb2_error_t try_minios_sector_region(struct vb2_context *ctx,
 
 /*
  * Search for kernels by sector, rather than by partition.  Only sectors near
- * the start and end of disks are considered, and the kernel must start exactly
- * at the first byte of the sector.
+ * the start and end of disks are considered.
  */
-vb2_error_t vb2api_load_minios_kernel(struct vb2_context *ctx,
-				      struct vb2_kernel_params *params,
-				      struct vb2_disk_info *disk_info,
-				      uint32_t minios_flags)
+vb2_error_t vb2api_load_nbr_kernel(struct vb2_context *ctx,
+				   struct vb2_kernel_params *params,
+				   struct vb2_disk_info *disk_info,
+				   uint32_t nbr_flags)
 {
 	vb2_error_t rv;
 	int end_region_first = vb2_nv_get(ctx, VB2_NV_MINIOS_PRIORITY);
 
-	if (minios_flags & VB2_MINIOS_FLAG_NON_ACTIVE)
+	if (nbr_flags & VB2_NBR_FLAG_NON_ACTIVE)
 		rv = VB2_ERROR_UNKNOWN;  /* Ignore active partition */
 	else
-		rv = try_minios_sector_region(ctx, params, disk_info,
-					      end_region_first);
+		rv = try_nbr_region(ctx, params, disk_info, end_region_first);
 
 	if (rv)
-		rv = try_minios_sector_region(ctx, params, disk_info,
-					      !end_region_first);
-
-	if (rv == VB2_SUCCESS)
-		params->disk_handle = disk_info->handle;
+		rv = try_nbr_region(ctx, params, disk_info, !end_region_first);
 
 	return rv;
 }
@@ -640,9 +674,7 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 	int found_partitions = 0;
 	uint32_t kernel_version;
 	vb2_error_t rv = VB2_ERROR_LK_NO_KERNEL_FOUND;
-
-	/* Clear output params */
-	params->partition_number = 0;
+	vb2_error_t active_slot_rv = VB2_ERROR_LK_NO_KERNEL_FOUND;
 
 	/* Read GPT data */
 	GptData gpt;
@@ -680,7 +712,8 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 
 		if (IsAndroid(entry)) {
 #ifdef USE_LIBAVB
-			rv = vb2_load_android(ctx, &gpt, entry, params, disk_info->handle);
+			rv = vb2_load_android(ctx, &gpt, entry, params, disk_info->handle,
+					      &kernel_version);
 #else
 			/* Don't allow to boot android without AVB */
 			rv = VB2_ERROR_LK_INVALID_KERNEL_FOUND;
@@ -703,6 +736,10 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 			rv = VB2_ERROR_LK_INVALID_KERNEL_FOUND;
 		}
 
+		/* Store error from active slot */
+		if (found_partitions == 1)
+			active_slot_rv = rv;
+
 		if (rv == VB2_SUCCESS)
 			break;
 
@@ -711,7 +748,9 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 	}
 
 	if (rv) {
-		if (found_partitions > 0)
+		if (active_slot_rv == VB2_ERROR_AVB_ERROR_ROLLBACK_INDEX)
+			rv = VB2_ERROR_LK_ROLLBACK;
+		else if (found_partitions > 0)
 			rv = VB2_ERROR_LK_INVALID_KERNEL_FOUND;
 		else
 			rv = VB2_ERROR_LK_NO_KERNEL_FOUND;
@@ -721,21 +760,12 @@ vb2_error_t vb2api_load_kernel(struct vb2_context *ctx,
 	sd->kernel_version = kernel_version;
 	VB2_DEBUG("Combined version: 0x%x\n", sd->kernel_version);
 
-	/*
-	 * TODO: GPT partitions start at 1, but cgptlib starts them at
-	 * 0.  Adjust here, until cgptlib is fixed.
-	 */
-	params->partition_number = gpt.current_kernel + 1;
 	params->disk_handle = disk_info->handle;
 
-	/*
-	 * TODO: GetCurrentKernelUniqueGuid() should take a destination
-	 * size, or the dest should be a struct, so we know it's big
-	 * enough.
-	 */
-	GetCurrentKernelUniqueGuid(&gpt, &params->partition_guid);
+	memcpy(&params->partition_guid, &entry->unique,
+	       sizeof(params->partition_guid));
 
-	VB2_DEBUG("Good partition %d\n", params->partition_number);
+	VB2_DEBUG("Good partition %d\n", gpt.current_kernel + 1);
 
 	VB2_ASSERT(entry);
 
