@@ -22,7 +22,7 @@ int CgptGetBootPartitionNumber(CgptBootParams *params)
 	if (params == NULL)
 		return CGPT_FAILED;
 
-	if (CGPT_OK != DriveOpen(params->drive_name, &drive, O_RDONLY, params->drive_size))
+	if (CGPT_OK != DriveOpen(params->drive_name, &drive, O_RDONLY))
 		return CGPT_FAILED;
 
 	if (GPT_SUCCESS != (gpt_retval = GptValidityCheck(&drive.gpt))) {
@@ -74,7 +74,7 @@ int CgptBoot(CgptBootParams *params)
 	if (params->create_pmbr || params->partition || params->bootfile)
 		mode = O_RDWR;
 
-	if (CGPT_OK != DriveOpen(params->drive_name, &drive, mode, params->drive_size)) {
+	if (CGPT_OK != DriveOpen(params->drive_name, &drive, mode)) {
 		return CGPT_FAILED;
 	}
 
@@ -98,8 +98,8 @@ int CgptBoot(CgptBootParams *params)
 		drive.pmbr.part[0].l_cyl = 0xff;
 		drive.pmbr.part[0].f_lba = htole32(1);
 		uint32_t max = 0xffffffff;
-		if (drive.gpt.streaming_drive_sectors < 0xffffffff)
-			max = drive.gpt.streaming_drive_sectors - 1;
+		if (drive.gpt.drive_sectors < 0xffffffff)
+			max = drive.gpt.drive_sectors - 1;
 		drive.pmbr.part[0].num_sect = htole32(max);
 	}
 
