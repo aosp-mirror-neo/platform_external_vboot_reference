@@ -182,6 +182,7 @@ cc_library_static {
     host_supported: true,
     vendor_available: true,
     recovery_available: true,
+    ota_recovery_ramdisk_available: true,
 
     srcs: [
         ":cgpt_common",
@@ -302,6 +303,7 @@ cc_binary {
     defaults: ["vboot_defaults"],
     host_supported: true,
     vendor: true,
+    ota_recovery_ramdisk_available: true,
 
     srcs: [
         "cgpt/cgpt.c",
@@ -332,6 +334,8 @@ cc_binary {
 cc_library_static {
     name: "libziparchive_wrapper",
     vendor: true,
+    recovery_available: true,
+    ota_recovery_ramdisk_available: true,
     enabled: false,
 
     target: {
@@ -420,6 +424,7 @@ cc_defaults {
     host_supported: true,
     vendor: true,
     recovery_available: true,
+    ota_recovery_ramdisk_available: true,
 
     srcs: [":futility_srcs"],
     generated_sources: ["futility_cmds"],
