@@ -67,14 +67,8 @@ cc_defaults {
     target: {
         android: {
             cflags: [
-                "-DCROSSYSTEM_LOCK_DIR=\"/data/vendor/vboot/tmp\"",
-                "-DVBOOT_TMP_DIR=\"/data/vendor/vboot/tmp\"",
-            ],
-        },
-        recovery: {
-            cflags: [
-                "-DCROSSYSTEM_LOCK_DIR=\"/tmp\"",
-                "-DVBOOT_TMP_DIR=\"/tmp\"",
+                "-DCROSSYSTEM_LOCK_DIR=\"/mnt/vendor/vboot\"",
+                "-DVBOOT_TMP_DIR=\"/mnt/vendor/vboot\"",
             ],
         },
         darwin: {
