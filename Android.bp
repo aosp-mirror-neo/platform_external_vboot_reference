@@ -551,3 +551,13 @@ cc_test {
     test_suites: ["dts"],
     gtest: false,
 }
+
+filegroup {
+    name: "vboot_test_devkeys",
+    srcs: [
+        "tests/devkeys/root_key.vbpubk",
+        "tests/devkeys/recovery_key.vbpubk",
+        "tests/devkeys/firmware.keyblock",
+    ],
+    visibility: ["//visibility:public"],
+}
