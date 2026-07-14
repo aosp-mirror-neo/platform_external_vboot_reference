@@ -320,39 +320,35 @@ determine_rma_key_base() {
   local curves=( "x25519" "p256" )
   local elf
   local key_file
-  local key_type
   local mask=1
   local result=0
   local rma_key_base
 
   for curve in "${curves[@]}"; do
-    for key_type in "test" "prod"; do
-     key_file="${base_name}.${curve}.${key_type}"
-     for elf in "${elfs[@]}"; do
-       if find_blob_in_blob "${elf}" "${key_file}"; then
-         : $(( result |= mask ))
-       fi
-       : $(( mask <<= 1 ))
-     done
+    key_file="${base_name}.${curve}.test"
+    for elf in "${elfs[@]}"; do
+      if find_blob_in_blob "${elf}" "${key_file}"; then
+        : $(( result |= mask ))
+      fi
+      : $(( mask <<= 1 ))
     done
   done
 
   case "${result}" in
-    (12|192) ;; # Two prod keys found, no swapping needed.
-    (48) echo "${base_name}.p256";; # two p256 test keys found.
-    (3) echo "${base_name}.x25519";; # two x25519 test keys found.
-    (*) echo "unknown" # Make sure the caller fails to handle the swap.
-        die "could not determine key type in the ELF files: ${result}";;
+    (3)  curve="x25519";;
+    (12) curve="p256";;
+    (*)  die "could not determine key type in the ELF files";;
   esac
+
+  echo "${base_name}.${curve}"
 }
 
 # Sign GSC RW firmware ELF images into a combined GSC firmware image
 # using the provided production keys and manifests.
 sign_rw() {
-  if [[ $# -ne 10 ]]; then
+  if [[ $# -ne 9 ]]; then
     die "Usage: sign_rw <key_file> <manifest> <fuses>" \
-        " <rma_key_dir> <rw_a> <rw_b> <output> <generation> <image_base>" \
-        " <base_name>"
+        "<rma_key_dir> <rw_a> <rw_b> <output> <generation> <image_base>"
   fi
 
   local key_file="$1"
@@ -363,7 +359,7 @@ sign_rw() {
   local result_file="$7"
   local generation="$8"
   local image_base="$9"
-  local base_name="${10}"
+  local base_name
   local rma_key_base=""
   local signer_command_params
   local temp_dir
@@ -397,10 +393,12 @@ sign_rw() {
 
       # Indicate H1 signing.
       signer_command_params+=( "--b" )
+      base_name="cr50"
       ;;
     (d)
       # Indicate D1 signing.
       signer_command_params+=( "--dauntless" "--ihex" )
+      base_name="ti50"
       # Key and hashes used in dev, must not leak into prod signed images.
       prohibited_blobs=(
         "${rma_key_dir}/rma_test_pub_key.bin"
@@ -428,9 +426,9 @@ sign_rw() {
 
     # Make sure output files are not owned by root.
     touch "${bin_signed}" "${hex_signed}"
-    if ! cr50-codesigner "${signer_command_params[@]}" \
+    if ! gsc-codesigner "${signer_command_params[@]}" \
         -i "${rw}" -o "${hex_signed}"; then
-      die "cr50-codesigner ${signer_command_params[*]}" \
+      die "gsc-codesigner ${signer_command_params[*]}" \
         "-i ${rw} -o ${hex_signed} failed"
     fi
 
@@ -513,10 +511,9 @@ verify_ro() {
 # downloading the tarball from the BCS expects the image to be in that
 # directory.
 sign_gsc_firmware() {
-  if [[ $# -ne 11 ]]; then
+  if [[ $# -ne 10 ]]; then
     die "Usage: sign_gsc_firmware <key_file> <manifest> <fuses>" \
-        " <rma_key_dir> <ro_a> <ro_b> <rw_a> <rw_b> <output>" \
-        " <generation> <base_name>"
+        "<rma_key_dir> <ro_a> <ro_b> <rw_a> <rw_b> <output> <generation>"
   fi
 
   local key_file="$1"
@@ -529,8 +526,8 @@ sign_gsc_firmware() {
   local rw_b="$8"
   local output_file="$9"
   local generation="${10}"
-  local base_name="${11}"
   local temp_dir
+  local chip_name
 
   temp_dir="$(make_temp_dir)"
 
@@ -539,11 +536,13 @@ sign_gsc_firmware() {
       # H1 flash size, image size must match.
       IMAGE_SIZE="$(( 512 * 1024 ))"
       IMAGE_BASE="0x40000"
+      chip_name="cr50"
       ;;
     (d)
       # D2 flash size, image size must match.
       IMAGE_SIZE="$(( 1024 * 1024 ))"
       IMAGE_BASE="0x80000"
+      chip_name="ti50"
       ;;
   esac
 
@@ -557,7 +556,7 @@ sign_gsc_firmware() {
 
   if ! sign_rw "${key_file}" "${manifest_file}" "${fuses_file}" \
        "${rma_key_dir}" "${rw_a}" "${rw_b}" \
-       "${output_file}" "${generation}" "${IMAGE_BASE}" "${base_name}"; then
+       "${output_file}" "${generation}" "${IMAGE_BASE}"; then
     die "Failed invoking sign_rw for ${rw_a} and ${rw_b}"
   fi
 
@@ -584,7 +583,7 @@ sign_gsc_firmware() {
   done
 
   # Tell the signer how to rename the @CHIP@ portion of the output.
-  echo "${base_name}" > "${output_file}.rename"
+  echo "${chip_name}" > "${output_file}.rename"
 
   info "Image successfully signed to ${output_file}"
 }
@@ -652,9 +651,8 @@ make_nt_image() {
 # appropriate yaml file, and KEYCFG_TI50_KEY to be the name of the key to pass
 # to the openssl invocation.
 openssl_sign_firmware() {
-  if [[ $# -ne 6 ]]; then
-    die "Usage: openssl_sign_firmware <rom_ext_{a,b}> <rw_bin> " \
-        "<ti50 key> <output> <base_name>"
+  if [[ $# -ne 5 ]]; then
+    die "Usage: openssl_sign_firmware <rom_ext_{a,b}> <rw_bin> <ti50 key> <output>"
   fi
 
   if [[ -z ${KMS_PKCS11_CONFIG:-} ]]; then
@@ -665,7 +663,6 @@ openssl_sign_firmware() {
   local rw_bin="$3"
   local ti50_key="$4"
   local output="$5"
-  local base_name="$6"
 
   local hex_code_end
   local ot_tbs
@@ -707,7 +704,7 @@ openssl_sign_firmware() {
   make_nt_image "${rom_ext_a}" "${rom_ext_b}" "${signed_rw_bin}" "${output}"
 
   # Tell the signer how to rename the @CHIP@ portion of the output.
-  echo "${base_name}" > "${output}.rename"
+  echo "ti50" > "${output}.rename"
 }
 
 plug_in_signatures() {
@@ -768,8 +765,7 @@ sign_gsc_firmware_dir() {
   if [[  -n $(ls "${input}"/pao* 2>/dev/null) ]]; then
     # This is an Opentitan tarball, sign it for ECDSA with Cloud KMS.
     openssl_sign_firmware "${input}/rom_ext.A" "${input}/rom_ext.B" \
-                          "${input}/rw.bin.ecdsa" "${ti50_key}" \
-                          "${output}" "${base_name}"
+                          "${input}/rw.bin.ecdsa" "${ti50_key}" "${output}"
     return
   fi
   manifest_source="${input}/prod.json"
@@ -791,17 +787,7 @@ sign_gsc_firmware_dir() {
       rw_b="${input}/ec.RW_B.elf"
       ;;
     (d)
-      # The artifact directory name is either ti50 or ti50a_ti50
-      # depending on the build target.
-      local base_dir="$(basename "${input}")"
-
-      case "${base_dir}" in
-        (ti50)
-          base_name="ti50";;
-        (ti50a_ti50)
-          base_name="ti50a";;
-        (*) die "unexpected image directory name ${input}";;
-      esac
+      base_name="ti50"
       key_file="${ti50_key}"
       rw_a="${input}/rw_A.hex"
       rw_b="${input}/rw_B.hex"
@@ -829,8 +815,7 @@ sign_gsc_firmware_dir() {
           "${rw_a}" \
           "${rw_b}" \
           "${output}" \
-          "${generation}" \
-          "${base_name}"
+          "${generation}"
 }
 
 main() {
