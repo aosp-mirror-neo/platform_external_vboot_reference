@@ -233,6 +233,8 @@ cc_library {
     defaults: ["libvboot_defaults"],
     host_supported: true,
     vendor_available: true,
+    recovery_available: true,
+    ota_recovery_ramdisk_available: true,
 
     srcs: [
         ":cgpt_common",
@@ -559,4 +561,64 @@ filegroup {
         "tests/devkeys/firmware.keyblock",
     ],
     visibility: ["//visibility:public"],
+}
+
+rust_defaults {
+    name: "vboot_reference_sys_defaults",
+    host_supported: true,
+    vendor_available: true,
+    recovery_available: true,
+    ota_recovery_ramdisk_available: true,
+}
+
+rust_bindgen {
+    name: "libvboot_crossystem_bindings",
+    defaults: ["vboot_reference_sys_defaults"],
+    crate_name: "vboot_crossystem_bindings",
+    source_stem: "crossystem",
+    wrapper_src: "rust/vboot_reference-sys/crossystem.h",
+    shared_libs: ["libvboot_host"],
+    bindgen_flags: [
+        "--allowlist-function=^Vb.*",
+        "--default-enum-style=rust",
+        "--disable-header-comment",
+        "--no-layout-tests",
+    ],
+}
+
+rust_bindgen {
+    name: "libvboot_host_bindings",
+    defaults: ["vboot_reference_sys_defaults"],
+    crate_name: "vboot_host_bindings",
+    source_stem: "vboot_host",
+    wrapper_src: "rust/vboot_reference-sys/vboot_host.h",
+    shared_libs: ["libvboot_host"],
+    bindgen_flags: [
+        "--allowlist-function=^Cgpt.*",
+        "--allowlist-function=.*Guid.*",
+        "--allowlist-function=FindKernelConfig",
+        "--allowlist-function=ExtractVmlinuz",
+        "--allowlist-function=^vb2_.*",
+        "--default-enum-style=rust",
+        "--disable-header-comment",
+        "--no-layout-tests",
+    ],
+}
+
+rust_library {
+    name: "libvboot_reference_sys",
+    defaults: ["vboot_reference_sys_defaults"],
+    crate_name: "vboot_reference_sys",
+    srcs: [
+        "rust/vboot_reference-sys/lib.rs",
+        ":libvboot_crossystem_bindings",
+        ":libvboot_host_bindings",
+    ],
+    edition: "2021",
+    rustlibs: [
+        "liblibc",
+    ],
+    shared_libs: [
+        "libvboot_host",
+    ],
 }
