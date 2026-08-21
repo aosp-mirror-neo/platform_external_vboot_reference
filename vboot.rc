@@ -1,13 +1,12 @@
 # Create and mount working paths for vboot tools.
-on post-fs-data
-    mkdir /data/vendor/vboot
-    mkdir /data/vendor/vboot/tmp
-    mount tmpfs tmpfs /data/vendor/vboot/tmp nosuid nodev noexec rw context=u:object_r:firmware_tool_data_file:s0
-    restorecon /data/vendor/vboot
+on post-fs
     mkdir /mnt/vendor/vboot
     mount tmpfs tmpfs /mnt/vendor/vboot nosuid nodev noexec rw context=u:object_r:firmware_tool_file:s0
     restorecon /mnt/vendor/vboot
 
+on post-fs-data
+    mkdir /data/vendor/vboot
+    restorecon /data/vendor/vboot
+
 on shutdown
-    umount /data/vendor/vboot/tmp
     umount /mnt/vendor/vboot
